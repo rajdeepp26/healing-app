@@ -1,0 +1,9 @@
+node_modules
+dist
+runs/
+cursor.json
+.env
+.env.local
+.DS_Store
+.vscode/
+.idea/
