@@ -1,72 +1,70 @@
+import Anthropic from '@anthropic-ai/sdk';
 import env from '../config/env';
 
-async function callAnthropic(prompt: string, maxTokens = 1200): Promise<string> {
-  if (!env.ANTHROPIC_API_KEY) throw new Error('ANTHROPIC_API_KEY not set');
+if (!env.ANTHROPIC_API_KEY) throw new Error('ANTHROPIC_API_KEY not set in environment');
 
-  // Try using global fetch (Node 18+). Header uses x-api-key which Anthropic accepts.
-  const url = 'https://api.anthropic.com/v1/complete';
-  const body = {
-    model: env.AI_MODEL || 'haiku-4.5',
-    prompt,
-    max_tokens_to_sample: maxTokens,
-    temperature: 0
-  } as any;
+const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY });
 
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-api-key': env.ANTHROPIC_API_KEY
-    },
-    body: JSON.stringify(body)
+// Use a real model id by default; the env can override this.
+const MODEL = env.AI_MODEL || 'claude-haiku-4-5-20251001';
+
+async function callClaude(prompt: string, maxTokens = 1200): Promise<string> {
+  const response = await client.messages.create({
+    model: MODEL,
+    max_tokens: maxTokens,
+    temperature: 0,
+    messages: [{ role: 'user', content: prompt }]
   });
 
-  if (!res.ok) {
-    const txt = await res.text();
-    throw new Error(`Anthropic API error: ${res.status} ${txt}`);
+  // response.content is a union of block types; only TextBlock has `.text`.
+  if (!response || !Array.isArray(response.content)) {
+    throw new Error(`Unexpected Claude response shape: ${JSON.stringify(response)}`);
   }
+  const textBlock = response.content.find(
+    (b): b is Anthropic.TextBlock => b.type === 'text'
+  );
+  if (!textBlock || typeof textBlock.text !== 'string') {
+    throw new Error(`Unexpected Claude content blocks: ${JSON.stringify(response.content)}`);
+  }
+  return stripMarkdownFence(textBlock.text);
+}
 
-  const data = await res.json();
-  // Anthropic responses may include 'completion' or 'completion' inside response
-  if (data && typeof data.completion === 'string') return data.completion;
-  if (data && data.choices && data.choices[0] && data.choices[0].text) return data.choices[0].text;
-  if (data && data.output && data.output[0] && data.output[0].content && data.output[0].content[0]) return data.output[0].content[0].text;
-  // fallback to raw JSON
-  return JSON.stringify(data);
+function stripMarkdownFence(text: string): string {
+  const trimmed = text.trim();
+  const wrapped = trimmed.match(/^```(?:\w+)?\s*\n([\s\S]*?)\n```$/);
+  if (wrapped) return wrapped[1].trim();
+  return trimmed.replace(/^```(?:diff|json|patch)?\s*/i, '').replace(/\n```\s*$/, '').trim();
+}
+
+function parseJsonObject(text: string): any {
+  const cleaned = stripMarkdownFence(text);
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    const start = cleaned.indexOf('{');
+    const end = cleaned.lastIndexOf('}');
+    if (start >= 0 && end > start) return JSON.parse(cleaned.slice(start, end + 1));
+    throw new Error('no json object');
+  }
 }
 
 export async function generateFix(prompt: string): Promise<string> {
-  // Prefer SDK if available
-  try {
-    // Dynamic import to avoid hard dependency
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const Anthropic = require('@anthropic-ai/sdk');
-    if (Anthropic) {
-      const client = new Anthropic.Anthropic({ apiKey: env.ANTHROPIC_API_KEY });
-      const resp = await client.complete({ model: env.AI_MODEL || 'haiku-4.5', prompt, max_tokens_to_sample: 1200, temperature: 0 });
-      if (resp && resp.completion) return resp.completion;
-      return JSON.stringify(resp);
-    }
-  } catch (e) {
-    // fall through to HTTP call
-  }
-
-  return callAnthropic(prompt, 1200);
+  return callClaude(prompt, 1200);
 }
 
-export async function reviewDiff(prompt: string): Promise<{ approved: boolean; comments: string; riskLevel: string }> {
-  // Call Anthropic to get a short JSON reply. We expect the model to return JSON text.
-  const respText = await generateFix(prompt);
+export async function reviewDiff(
+  prompt: string
+): Promise<{ approved: boolean; comments: string; riskLevel: string }> {
+  const respText = await callClaude(prompt, 500);
   try {
-    const parsed = JSON.parse(respText);
+    const parsed = parseJsonObject(respText);
     return {
       approved: !!parsed.approved,
-      comments: parsed.comments || (typeof parsed === 'string' ? parsed : ''),
+      comments: parsed.comments || '',
       riskLevel: parsed.riskLevel || 'medium'
     };
-  } catch (err) {
-    // If parsing fails, return a conservative reject with the raw text as comments
-    return { approved: false, comments: String(respText).slice(0, 2000), riskLevel: 'high' };
+  } catch {
+    return { approved: false, comments: `Unparseable review response: ${respText.slice(0, 500)}`, riskLevel: 'high' };
   }
 }
 

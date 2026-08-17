@@ -13,9 +13,28 @@ export class GithubService {
 
   async createDraftPR({ branch, title, body }: { branch: string; title: string; body: string }) {
     if (!this.owner || !this.repo) throw new Error('GITHUB_OWNER/REPO not set');
-    // Create PR as draft from branch to default branch
-    const resp = await this.octokit.pulls.create({ owner: this.owner, repo: this.repo, head: branch, base: 'main', title, body, draft: true });
-    return resp.data.html_url;
+    if (!env.GITHUB_TOKEN) throw new Error('GITHUB_TOKEN not set');
+    try {
+      const resp = await this.octokit.pulls.create({
+        owner: this.owner,
+        repo: this.repo,
+        head: branch,
+        base: 'main',
+        title,
+        body,
+        draft: true
+      });
+      return resp.data.html_url;
+    } catch (err: any) {
+      const status = err?.status;
+      const msg = err?.message || String(err);
+      if (status === 403) {
+        throw new Error(
+          `github_api_error: 403 creating PR. Fine-grained PATs need repo access to ${this.owner}/${this.repo} plus Contents (read/write) and Pull requests (read/write). Original: ${msg}`
+        );
+      }
+      throw new Error(`github_api_error: ${msg}`);
+    }
   }
 
   async createIssue({ title, body, labels }: { title: string; body: string; labels?: string[] }) {

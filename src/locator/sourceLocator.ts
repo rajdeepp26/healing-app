@@ -22,9 +22,7 @@ export function locate(stack: string): SourceLocation | null {
         const content = fs.readFileSync(abs, 'utf8');
         const lineNum = parseInt(m[2], 10) || 1;
         const linesArr = content.split('\n');
-        const start = Math.max(0, lineNum - 5);
-        const end = Math.min(linesArr.length, lineNum + 5);
-        const snippet = linesArr.slice(start, end).map((ln, idx) => `${start + idx + 1}: ${ln}`).join('\n');
+        const snippet = linesArr.map((ln, idx) => `${idx + 1}| ${ln}`).join('\n');
         return { filePath: abs, line: lineNum, fileContent: content, snippet };
       }
     }

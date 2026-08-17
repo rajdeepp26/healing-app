@@ -9,16 +9,19 @@ export class GitService {
   }
 
   async createBranch(branch: string) {
+    const branches = await this.git.branchLocal();
+    const base = branches.all.includes('main') ? 'main' : 'master';
+    await this.git.checkout(base);
     await this.git.checkoutLocalBranch(branch);
   }
 
-  async commitAll(message: string) {
-    await this.git.add('.');
+  async commitFile(filePath: string, message: string) {
+    await this.git.add(filePath);
     await this.git.commit(message);
   }
 
   async push(branch: string) {
-    await this.git.push('origin', branch);
+    await this.git.push(['-u', 'origin', branch]);
   }
 }
 
